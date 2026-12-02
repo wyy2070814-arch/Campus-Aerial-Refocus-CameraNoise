@@ -1,0 +1,102 @@
+{
+  "application_scenario": "校园与文旅实景航拍视频的小目标杂物/阴影局部重聚焦擦除与镜头一致噪声保真预处理",
+  "real_scenes_used": [
+    "building.jpg",
+    "home.jpg",
+    "graf1.png",
+    "graf3.png",
+    "board.jpg",
+    "fruits.jpg"
+  ],
+  "real_scene_refocus_benchmark": [
+    {
+      "area_ratio_pct": 0.3,
+      "n_real_trials": 12,
+      "global_8x_psnr": 14.49,
+      "refocus_psnr": 17.86,
+      "psnr_gain_db": 3.36,
+      "global_8x_ssim": 0.8287,
+      "refocus_ssim": 0.8972,
+      "global_8x_shadow_l1": 0.1992,
+      "refocus_shadow_l1": 0.1557
+    },
+    {
+      "area_ratio_pct": 0.8,
+      "n_real_trials": 12,
+      "global_8x_psnr": 18.56,
+      "refocus_psnr": 19.89,
+      "psnr_gain_db": 1.33,
+      "global_8x_ssim": 0.8633,
+      "refocus_ssim": 0.8903,
+      "global_8x_shadow_l1": 0.1195,
+      "refocus_shadow_l1": 0.1171
+    },
+    {
+      "area_ratio_pct": 1.5,
+      "n_real_trials": 12,
+      "global_8x_psnr": 14.71,
+      "refocus_psnr": 15.05,
+      "psnr_gain_db": 0.34,
+      "global_8x_ssim": 0.7924,
+      "refocus_ssim": 0.8128,
+      "global_8x_shadow_l1": 0.1667,
+      "refocus_shadow_l1": 0.1599
+    },
+    {
+      "area_ratio_pct": 3.0,
+      "n_real_trials": 12,
+      "global_8x_psnr": 15.2,
+      "refocus_psnr": 15.37,
+      "psnr_gain_db": 0.17,
+      "global_8x_ssim": 0.7572,
+      "refocus_ssim": 0.7698,
+      "global_8x_shadow_l1": 0.1518,
+      "refocus_shadow_l1": 0.1476
+    },
+    {
+      "area_ratio_pct": 6.0,
+      "n_real_trials": 12,
+      "global_8x_psnr": 13.45,
+      "refocus_psnr": 13.46,
+      "psnr_gain_db": 0.01,
+      "global_8x_ssim": 0.7389,
+      "refocus_ssim": 0.7415,
+      "global_8x_shadow_l1": 0.1883,
+      "refocus_shadow_l1": 0.1883
+    }
+  ],
+  "drone_flyby_cameranoise_audit": {
+    "naive_bilinear": {
+      "final_var": 0.0872,
+      "final_lag1_corr": 0.4916,
+      "final_ks_stat": 0.3027,
+      "final_spec_flatness": 0.3499,
+      "mean_flow_corr": 1.0
+    },
+    "nearest_neighbor": {
+      "final_var": 0.9957,
+      "final_lag1_corr": 0.2252,
+      "final_ks_stat": 0.042,
+      "final_spec_flatness": 0.4876,
+      "mean_flow_corr": 0.8678
+    },
+    "zscore_bilinear": {
+      "final_var": 1.0,
+      "final_lag1_corr": 0.8568,
+      "final_ks_stat": 0.0331,
+      "final_spec_flatness": 0.0679,
+      "mean_flow_corr": 1.0
+    },
+    "innov_whitened_grw": {
+      "final_var": 1.0,
+      "final_lag1_corr": 0.0049,
+      "final_ks_stat": 0.0098,
+      "final_spec_flatness": 0.57,
+      "mean_flow_corr": 0.6376
+    }
+  },
+  "figures": [
+    "E:\\wyy\\projects\\proj3_mac_diffusion_prep\\outputs\\real_scene_refocus_benchmark.png",
+    "E:\\wyy\\projects\\proj3_mac_diffusion_prep\\outputs\\real_scene_drone_cameranoise.png"
+  ]
+}

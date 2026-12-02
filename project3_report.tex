@@ -1,0 +1,154 @@
+\documentclass[11pt,a4paper,fontset=windows]{ctexart}
+
+\usepackage[top=2.15cm,bottom=2.15cm,left=2.45cm,right=2.45cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{caption}
+\usepackage{hyperref}
+\usepackage{setspace}
+
+\hypersetup{hidelinks}
+\setstretch{1.32}
+\captionsetup{font=small,labelfont=bf}
+
+\title{\textbf{面向校园与文旅航拍实景的小目标局部重聚焦擦除及\\镜头一致噪声保真预处理研究报告}}
+\author{魏雨阳\thanks{厦门大学数学科学学院统计学专业 2025 级本科生，邮箱：\texttt{368338643@qq.com}。本报告为针对厦门大学媒体分析与计算实验室（MAC Lab）可控扩散与空间智能方向的实景应用原型验证与数理诊断报告，测试图像源自 OpenCV 公开真实建筑、古建与户外样本。}}
+\date{2026 年 12 月}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+在校园宣传拍摄、文旅古建筑数字化归档以及无人机航拍三维重建前的数据清洗中，常面临两类紧密关联的底层视觉瓶颈：其一，待擦除的零星杂物、路障、飞鸟及其方向性投射阴影通常仅占画面面积的 $0.3\%\sim 1.5\%$，若直接送入常见潜在扩散模型（LDM）的 $8\times$ 空间下采样编码器，小目标周边细密建筑纹理与阴影渐变会在潜空间发生混叠丢失；其二，面向无人机平移、推近与滚转运镜的可控视频生成中，将初始高斯白噪声沿相机几何流作常规双线性插值扭曲会破坏独立同分布白噪声假设，导致生成帧发糊或闪烁。围绕上述实际场景，本文受 ReFocusEraser 与 CameraNoise 核心机制启发，搭建了一套不依赖大规模预训练权重、完全可复现的实景原型诊断管线。在 6 组真实建筑、古建与户外 RGB 照片（60 组多尺度试验）上，基于 YCrCb 亮度域频谱延续的相机自适应局部 ROI 重聚焦在 $0.3\%$ 极小目标处较全局 $8\times$ 修复将掩码区 PSNR 提升 $+3.36\text{ dB}$（SSIM 由 $0.8287$ 升至 $0.8972$，阴影 L1 误差降低 $21.8\%$），并在面积增至 $6.0\%$ 时平滑收敛至 $+0.01\text{ dB}$，清晰刻画了小目标下采样混叠的尺度相变边界。在基于校园建筑实景构造的 16 帧模拟航拍推镜轨迹上，定量揭示了朴素双线性扭曲的边际方差塌缩（$-91.3\%$）与帧级标准化双线性扭曲的低通自相关崩溃（$\hat{\rho}_1=0.8568$，频谱平坦度跌至 $0.0679$），并验证了新息补充结合相位保真谱白化几何流扭曲（VarPres-GRW）可在保持跨帧镜头流对应（$0.6376$）的同时维持近乎理想的高斯白噪声统计性质（方差 $1.0000$、自相关 $0.0049$、频谱平坦度 $0.5700$）。
+
+\medskip
+\noindent\textbf{关键词：}实景航拍预处理；小目标与阴影擦除；局部重聚焦；相机几何流；扩散噪声统计保真
+\end{abstract}
+
+\section{实际应用场景与问题拆解}
+
+校园宣传航拍、文旅古建筑外立面测绘与具身导航场景数据清洗，都需要对实拍照片或连续运镜视频做两类高频处理：一是移除画面中不合时宜的小型杂物与阳光投射阴影，二是沿预设三维相机轨迹生成或补全连贯视角画面。当前主流潜在扩散框架（Latent Diffusion Models）将 $512\times 512$ 图像经 VAE 压缩 $8\times$ 至 $64\times 64$ 潜空间再执行去噪或编辑，在面对真实户外实景时暴露出两个基础数学痛点：
+
+第一，\textbf{极小目标的 $8\times$ 空间下采样混叠与掩码量化渗漏}\cite{zheng2026refocus}。当画面中一个路障、标牌或飞鸟连同投射阴影仅占整幅图像的 $0.3\%\sim 1.5\%$ 时，其在 $64\times 64$ 潜网格上往往只覆盖寥寥数个潜像素。不仅原背景高于潜空间奈奎斯特频率的建筑窗格、砖纹与石雕细节会被抗混叠滤波器直接抹平，粗粒度潜掩码的边界膨胀还会污染周边原本干净的区域。
+
+第二，\textbf{连续运镜下噪声扭曲引发的统计分布漂移}\cite{zhao2026cameranoise}。将相机外参通过几何流直接作用在视频扩散初始噪声 $\epsilon_0\sim\mathcal{N}(0,I)$ 上能够提供忠实的镜头轨迹约束，但标准图像双线性插值本质上是局部凸加权平均 $z=\sum_{k=1}^4 w_k\epsilon_k$。对于独立标准正态白噪声，该操作的精确方差为 $\mathrm{Var}(z)=\sum_{k=1}^4 w_k^2 \le 1$（亚像素中点处单步即衰减至 $0.25$），同时在相邻像素间引入显著正相关。沿多帧相机轨迹迭代扭曲后，噪声场会迅速偏离扩散模型训练期假定的各向同性高斯白噪声先验。
+
+本文面向上述真实场景构建了一套受控可复现的数学与图像处理诊断原型，分别在真实户外 RGB 照片与真实建筑 16 帧模拟无人机推镜序列上，定量检验局部重聚焦与噪声保真扭曲的作用机制与适用边界。
+
+\section{方法设计与统计诊断框架}
+
+\subsection{场景一：相机自适应局部 ROI 重聚焦与亮度域上下文修复}
+
+为在受控条件下严格分离“$8\times$ 空间下采样瓶颈”与“大模型语义先验”的混杂效应，本文构建了统一的三通道 RGB $8\times$ 潜空间修复算子作为两种管线的共同底座：先将输入图像经抗混叠区域平均下采样至 $1/8$ 分辨率，掩码作对应量化并向外膨胀 1 个潜像素（模拟标准潜在修复的边界覆盖）；在 $64\times 64$ 潜网格内先执行 Telea 结构填充，再将图像转换至 YCrCb 色彩空间，仅在亮度分量 $Y$ 上减去由已知周边像素拟合的线性光照平面，执行 8 轮稀疏傅里叶频谱上下文投影以延续建筑规则纹理，最后逆转换回 RGB 并经双三次上采样与羽化融合贴回。选择仅在亮度通道作频谱延续，是为了避免在 RGB 三通道独立做频域截断时产生跨通道相位失配与彩色振铃伪影。
+
+在此相同底层算子之上对比两条管线：（1）\textbf{全局 $8\times$ 潜空间修复}，直接对整张 $512\times 512$ 实拍图像执行上述 $8\times$ 瓶颈修复；（2）\textbf{相机自适应局部 ROI 重聚焦}，先围绕目标与阴影外接框裁取边长为其 $3.2\times$ 的正方形上下文窗口（下限 112 像素），将局部窗口放大至完整 $512\times 512$ 分辨率后再送入完全相同的 $8\times$ 潜空间修复算子，修复完毕缩回原尺寸并作高斯羽化接缝融合。对于占画面 $0.3\%\sim 1.5\%$ 的极小目标，局部重聚焦可将 ROI 内部的有效下采样倍率从 $8\times$ 降至约 $1.8\times\sim 3.5\times$，使建筑细密纹理保持在潜空间奈奎斯特频率以内。
+
+\subsection{场景二：无人机推镜轨迹下的扩散噪声扭曲与统计保真}
+
+基于真实校园建筑照片（\texttt{building.jpg}），本文利用三维针孔射影单应矩阵 $H_{\text{step}}$ 构造了一段 16 帧连续平滑的模拟无人机航拍推镜序列（每帧水平平移 $1.45$ 潜像素、垂直平移 $-0.75$ 潜像素、推近缩放 $1.8\%$、滚转 $0.60^\circ$ 并叠加轻微透视倾角），并在对应的 $64\times 64$ 潜噪声网格上对比四种逐帧噪声扭曲算子：
+\begin{enumerate}
+  \item \textbf{朴素双线性扭曲（Naive Bilinear）}：按逆单应映射直接双线性插值，出界新露区以独立 $\mathcal{N}(0,1)$ 填补；
+  \item \textbf{最近邻扭曲（Nearest-Neighbor）}：取最邻近整像素噪声，虽保持边际方差但推近缩放时会产生像素块复制；
+  \item \textbf{帧级标准化双线性（Z-Score Bilinear）}：每帧扭曲后整体减均值除标准差强行拉回单位方差，检验仅修正边际方差能否解决频谱退化；
+  \item \textbf{新息补充与相位保真谱白化几何流扭曲（VarPres-GRW）}：依据双线性权重精确解析残差，在有效区按 $w_{\text{innov}} = w_{\text{bilin}} + \sqrt{1 - \sum_{k=1}^4 w_k^2}\,\eta_t$（$\eta_t\sim\mathcal{N}(0,1)$ 为独立正交新息）同步补足插值损耗的方差自由度，再在二维傅里叶域除以局部平滑功率谱包络 $\sqrt{G_\sigma * |\mathcal{F}|^2}$ 实现保持空间相位的谱白化，从而同时兼顾跨帧几何对应与白噪声统计保真。
+\end{enumerate}
+
+定量审计采用五项互补指标：边际方差 $\hat{\sigma}^2$（理想值 $1.0$）、水平与垂直均值滞后一阶空间自相关 $\hat{\rho}_1$（理想值 $0.0$）、相对于标准正态分布的双侧 Kolmogorov--Smirnov 统计量 $D_{\text{KS}}$（越小越接近高斯）、二维功率谱 Wiener 熵即频谱平坦度（有限样本 $64\times 64$ 理想白噪声约为 $0.562$），以及有效重叠区内扭曲前帧与当前帧的几何流相关系数。
+
+\section{真实场景实验结果与分析}
+
+\subsection{真实建筑与古建照片上的小目标与阴影擦除评测}
+
+实验采用 OpenCV 官方公开的 6 张真实 RGB 照片（校园现代建筑 \texttt{building.jpg}、文旅古建与飞鸟 \texttt{home.jpg}、街景壁画 \texttt{graf1.png} 与 \texttt{graf3.png}、几何结构 \texttt{board.jpg} 与自然静物 \texttt{fruits.jpg}），统一裁剪缩放至 $512\times 512$ 作为精确干净真值。在每张真实照片上按 5 档面积占比（$0.3\%, 0.8\%, 1.5\%, 3.0\%, 6.0\%$）各随机放置 2 次带方向性物理乘性投射阴影（衰减背景亮度约 $48\%$）的小型杂物，共构成 60 组真实场景测试样本。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{fig1_refocus_real_showcase.png}
+  \caption{两类真实应用场景（上排：校园现代建筑 \texttt{building.jpg}；下排：文旅古建天空 \texttt{home.jpg}）在 $0.8\%$ 目标占比下的局部擦除对比。在古建天空实景中，自适应局部重聚焦（37.9 dB）相比全局 $8\times$ 修复（35.0 dB）更干净地消除了投射阴影残影，且无损保留了紧邻目标的真实飞鸟。}
+  \label{fig:real_showcase}
+\end{figure}
+
+表\ref{tab:refocus_real} 与图\ref{fig:real_showcase}、图\ref{fig:refocus_scale} 汇总了 60 组真实照片的多尺度实测结果。可以看到一条非常规律的尺度相变曲线：在 $0.3\%$ 极小目标占比下，相机自适应局部 ROI 重聚焦将掩码区平均 RGB PSNR 由 $14.49\text{ dB}$ 提升至 $17.86\text{ dB}$（净增益 $+3.36\text{ dB}$），局部上下文 SSIM 由 $0.8287$ 升至 $0.8972$，投射阴影区平均绝对误差 L1 由 $0.1992$ 降至 $0.1557$（相对降幅 $21.8\%$）；在 $0.8\%$ 占比处仍保持 $+1.33\text{ dB}$ PSNR 与 $+0.027$ SSIM 增益（其中古建天空实景由 $35.0\text{ dB}$ 提至 $37.9\text{ dB}$）；随着目标占比进一步增大至 $1.5\%\sim 3.0\%$，有效放大倍率缩小，增益逐步收窄至 $+0.34 / +0.17\text{ dB}$；至 $6.0\%$ 时重聚焦裁切框自然退化为全图，两者结果完全重合（$+0.01\text{ dB}$）。此外，图\ref{fig:real_showcase} 上排亦如实反映了纯频谱/插值算子在强非周期遮挡边界（如建筑混凝土挑檐转角）处的固有极限，这也说明真实端到端系统仍需结合生成式扩散先验来补全强语义遮挡结构。
+
+\begin{table}[htbp]
+  \centering
+  \caption{60 组真实 RGB 照片不同面积占比下全局 $8\times$ 修复与相机自适应局部重聚焦定量对比}
+  \label{tab:refocus_real}
+  \scriptsize
+  \setlength{\tabcolsep}{3.8pt}
+  \begin{tabular}{@{}ccccccc@{}}
+    \toprule
+    面积占比 & 全局 $8\times$ PSNR & 重聚焦 PSNR & 增益 & 全局 SSIM & 重聚焦 SSIM & 阴影区 L1（全局 $\to$ 重聚焦） \\
+    \midrule
+    0.30\% & 14.49 dB & \textbf{17.86 dB} & \textbf{+3.36 dB} & 0.8287 & \textbf{0.8972} & 0.1992 $\to$ \textbf{0.1557} \\
+    0.80\% & 18.56 dB & \textbf{19.89 dB} & \textbf{+1.33 dB} & 0.8633 & \textbf{0.8903} & 0.1195 $\to$ \textbf{0.1171} \\
+    1.50\% & 14.71 dB & \textbf{15.05 dB} & +0.34 dB & 0.7924 & \textbf{0.8128} & 0.1667 $\to$ \textbf{0.1599} \\
+    3.00\% & 15.20 dB & \textbf{15.37 dB} & +0.17 dB & 0.7572 & \textbf{0.7698} & 0.1518 $\to$ \textbf{0.1476} \\
+    6.00\% & 13.45 dB & 13.46 dB & +0.01 dB & 0.7389 & 0.7415 & 0.1883 $\to$ 0.1883 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{fig2_refocus_scaling_law.png}
+  \caption{60 组真实户外与建筑照片的多尺度定量评测：(a) 掩码区 RGB PSNR 及其增益；(b) 局部上下文 RGB SSIM；(c) 方向性投射阴影区域的平均绝对误差 L1。重聚焦在 $0.3\%\sim 0.8\%$ 极小目标区优势最显著，并在 $6.0\%$ 处平滑收敛。}
+  \label{fig:refocus_scale}
+\end{figure}
+
+\subsection{校园建筑 16 帧模拟航拍轨迹下的扩散噪声统计保真评测}
+
+在 30 次独立随机种子重复上运行 16 帧 \texttt{building.jpg} 航拍推镜噪声审计，结果汇总于表\ref{tab:cameranoise} 及图\ref{fig:drone_vis}、图\ref{fig:cam_curves}。实验清晰揭示了三类常见实现方式的失效机理：第一，朴素双线性扭曲在第 1 帧即损失过半方差，至第 15 帧边际方差塌缩 91.3\%（跌至 $0.0872$），KS 统计量恶化至 $0.3027$，视觉上整个噪声场退化为低对比度灰幕；第二，看似直观的“帧级 Z-Score 标准化双线性扭曲”虽强行维持了边际方差为 $1.0000$，却因逐帧反复平滑并放大低频分量，导致滞后一阶空间自相关一路飙升至 $0.8568$，二维频谱平坦度由 $0.562$ 崩溃至 $0.0679$，在图\ref{fig:drone_vis} 下排直观表现为大块云雾状低频斑团；第三，最近邻扭曲虽无方差塌缩，但在推近放大镜头下频繁复制相邻像素，令空间自相关累积至 $0.2252$。
+
+\begin{table}[htbp]
+  \centering
+  \caption{16 帧模拟无人机航拍轨迹下四种噪声扭曲算子的终帧统计保真度与跨帧流对应（30 次重复均值）}
+  \label{tab:cameranoise}
+  \scriptsize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lccccc@{}}
+    \toprule
+    噪声扭曲算子 & 终帧方差 $\hat{\sigma}^2$ & 自相关 $\hat{\rho}_1$ & KS 统计量 & 频谱平坦度 & 几何流相关 \\
+    \midrule
+    理论白噪声基准 $\mathcal{N}(0,I)$ & 1.0000 & 0.0000 & $\approx 0.010$ & $\approx 0.562$ & --- \\
+    \midrule
+    朴素双线性扭曲（Naive Bilinear） & 0.0872 & 0.4916 & 0.3027 & 0.3499 & 1.0000 \\
+    最近邻扭曲（Nearest-Neighbor） & 0.9957 & 0.2252 & 0.0420 & 0.4876 & 0.8678 \\
+    帧级标准化双线性（Z-Score Bilinear） & 1.0000 & 0.8568 & 0.0331 & 0.0679 & 1.0000 \\
+    \textbf{VarPres-GRW（新息+相位保真白化）} & \textbf{1.0000} & \textbf{0.0049} & \textbf{0.0098} & \textbf{0.5700} & \textbf{0.6376} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+相比之下，新息补充结合相位保真谱白化（VarPres-GRW）在第 15 帧仍保持精确单位方差 $1.0000$、几乎为零的空间自相关 $0.0049$（较朴素双线性降低 $99.0\%$）、与标准正态分布高度吻合的 KS 统计量 $0.0098$ 及理想白噪声频谱平坦度 $0.5700$，同时在有效重叠区内维持了 $0.6376$ 的跨帧几何流相关性。这从数理统计上直观展示了在相机可控视频扩散中兼顾“镜头轨迹锁定”与“白噪声分布保真”的核心权衡。
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{fig3_drone_flyby_noise_visual.png}
+  \caption{上排：基于校园建筑实景 \texttt{building.jpg} 构造的 16 帧模拟无人机航拍推镜序列（$t=0,5,10,15$）；下排：对应第 15 帧时四种算子输出的 $64\times 64$ 潜空间噪声场，可见朴素双线性变灰、Z-Score 双线性聚团成雾，而 VarPres-GRW 清晰维持颗粒状白噪声结构。}
+  \label{fig:drone_vis}
+\end{figure}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=\linewidth]{fig4_cameranoise_drift_curves.png}
+  \caption{16 帧航拍运镜轨迹下四种噪声扭曲算子的统计演化曲线（30 次独立种子均值）：(a) 边际方差漂移；(b) 滞后一阶空间自相关累积；(c) 二维功率谱 Wiener 熵（白噪声保真度）。}
+  \label{fig:cam_curves}
+\end{figure}
+
+\section{总结与局限说明}
+
+本文围绕校园与文旅实景航拍素材中的“小目标杂物擦除”与“连续运镜噪声保真”两项实际需求，完成了从实拍图像构建、受控定量基准到数理统计诊断的轻量原型验证。实验明确界定了局部重聚焦在极小目标区间（$\le 1.5\%$）的分辨率红利与大目标处的收敛边界，也定量对比了各类噪声插值扭曲破坏高斯白噪声先验的具体路径。
+
+需要坦诚说明本预研阶段的局限：第一，小目标擦除实验采用 YCrCb 亮度域频谱延续与结构修复算子来隔离 $8\times$ 潜空间下采样效应，尚未接入真实预训练 Stable Diffusion / LoRA 与二阶段 VAE 解码器微调；第二，镜头轨迹采用二维射影单应矩阵近似刚体平面推镜，尚未引入真实三维深度估计与遮挡感知重投影光流（GRFlow）。后续进入实验室后，计划在真实扩散模型与视频 DiT 主干上完成完整端到端复现与改进。
+
+\begin{thebibliography}{9}
+\bibitem{zheng2026refocus} Zheng Q, Huang B, Liu Y, et al. ReFocusEraser: Refocusing for small object removal with robust context-shadow repair. In \textit{International Conference on Learning Representations (ICLR)}, 2026.
+\bibitem{zhao2026cameranoise} Zhao H, Gu J, Chen H, Zheng Q, et al. CameraNoise: Enabling faithful camera control in video diffusion through geometry-flow-guided noise warping. In \textit{International Conference on Machine Learning (ICML)}, 2026.
+\bibitem{zheng2024sargd} Zheng Q, Zheng L, Guo Y, et al. Self-adaptive reality-guided diffusion for artifact-free super-resolution. In \textit{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2024.
+\bibitem{rombach2022ldm} Rombach R, Blattmann A, Lorenz D, Esser P, Ommer B. High-resolution image synthesis with latent diffusion models. In \textit{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2022: 10684--10695.
+\end{thebibliography}
+
+\end{document}
